@@ -1410,6 +1410,7 @@ export class Repository {
         `path:${relativePath}`,
         '-Tjson',
         '--change',
+        '--date',
         '--rev',
         hash,
       ],
@@ -1418,7 +1419,9 @@ export class Repository {
       undefined,
       /* don't timeout */ 0,
     );
-    const blame = JSON.parse(output.stdout) as Array<{lines: Array<{line: string; node: string}>}>;
+    const blame = JSON.parse(output.stdout) as Array<{
+      lines: Array<{line: string; node: string; date?: [seconds: number, offset: number]}>;
+    }>;
     const t2 = Date.now();
 
     if (blame.length === 0) {
@@ -1426,21 +1429,30 @@ export class Repository {
       return [];
     }
 
-    const hashes = new Set<string>();
-    for (const line of blame[0].lines) {
-      hashes.add(line.node);
+    const attributionDates = new Map<string, number | undefined>();
+    for (const {node, date} of blame[0].lines) {
+      if (!attributionDates.has(node)) {
+        attributionDates.set(node, date?.[0]);
+      }
     }
-    // We don't get all the info we need from the  blame command, so we run `sl log` on the hashes.
-    // TODO: we could make the blame command return this directly, which is probably faster.
-    // TODO: We don't actually need all the fields in FETCH_TEMPLATE for blame. Reducing this template may speed it up as well.
-    const commits = await this.lookupCommits(ctx, [...hashes]);
+    // Fetch commit details once per hash. Keep the dates reported by blame:
+    // the log template uses the committer date, which may be much newer after a rebase.
+    const commits = await this.lookupCommits(ctx, [...attributionDates.keys()]);
+    const attributedCommits = new Map<string, CommitInfo>();
+    for (const [node, commit] of commits) {
+      const seconds = attributionDates.get(node);
+      attributedCommits.set(
+        node,
+        seconds == null ? commit : {...commit, date: new Date(seconds * 1000)},
+      );
+    }
     const t3 = Date.now();
     ctx.logger.info(
       `Fetched ${commits.size} commits for blame. Blame took ${(t2 - t1) / 1000}s, commits took ${
         (t3 - t2) / 1000
       }s`,
     );
-    return blame[0].lines.map(({node, line}) => [line, commits.get(node)]);
+    return blame[0].lines.map(({node, line}) => [line, attributedCommits.get(node)]);
   }
 
   public async getCommitCloudState(ctx: RepositoryContext): Promise<CommitCloudSyncState> {

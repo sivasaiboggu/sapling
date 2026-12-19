@@ -44,6 +44,7 @@ describe('Repository.blame', () => {
           `path:${file}`,
           '-Tjson',
           '--change',
+          '--date',
           '--rev',
           'H0',
         ],
@@ -107,6 +108,42 @@ describe('Repository.blame', () => {
     ]);
     expect(lookupCommits).toHaveBeenCalledTimes(1);
     expect(lookupCommits).toHaveBeenCalledWith(ctx, ['H1', 'H2']);
+  });
+
+  it('uses the dates reported by blame without changing cached commit dates', async () => {
+    const recentDate = new Date('2026-11-24T11:48:00Z');
+    const originalDate = new Date('2024-07-06T20:15:00Z');
+    const epochDate = new Date(0);
+    const commit = {hash: 'H1', date: recentDate} as CommitInfo;
+    const epochCommit = {hash: 'H2', date: recentDate} as CommitInfo;
+    const commits = new Map([
+      ['H1', commit],
+      ['H2', epochCommit],
+    ]);
+    const annotation = [originalDate.getTime() / 1000, -19800];
+    runCommand.mockResolvedValue({
+      stdout: JSON.stringify([
+        {
+          lines: [
+            {line: 'first\n', node: 'H1', date: annotation},
+            {line: 'second\n', node: 'H1', date: annotation},
+            {line: 'epoch', node: 'H2', date: [0, 0]},
+          ],
+        },
+      ]),
+    });
+    lookupCommits.mockResolvedValue(commits);
+
+    const result = await Repository.prototype.blame.call(repo, ctx, `${repoRoot}/file.ts`, 'H0');
+
+    expect(result).toEqual([
+      ['first\n', {...commit, date: originalDate}],
+      ['second\n', {...commit, date: originalDate}],
+      ['epoch', {...epochCommit, date: epochDate}],
+    ]);
+    expect(result[0][1]).toBe(result[1][1]);
+    expect(commits.get('H1')).toBe(commit);
+    expect(commit.date).toBe(recentDate);
   });
 
   it('propagates command failures without looking up commits', async () => {
